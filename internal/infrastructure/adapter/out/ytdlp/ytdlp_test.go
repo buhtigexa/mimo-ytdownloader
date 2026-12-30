@@ -56,9 +56,10 @@ func TestBuildArgs(t *testing.T) {
 			want: [][]string{
 				{"--extract-audio", "--audio-format", "mp3", "--audio-quality", "0"},
 				{"--paths", "/out"},
-				{"--download-archive", "/out/.archive"},
+				{"--print", "after_move:duration"},
 				{"--limit-rate", "1M"},
 			},
+			not: []string{"--download-archive"},
 		},
 		{
 			name:   "original keeps stream",
@@ -95,6 +96,15 @@ func TestBuildVideoArgs(t *testing.T) {
 		if slices.Contains(args, forbidden) {
 			t.Errorf("video args contain %q: %v", forbidden, args)
 		}
+	}
+}
+
+func TestPrintedDuration(t *testing.T) {
+	if got := printedDuration([]byte("180.5\n/out/song.mp3\n")); got != 180.5 {
+		t.Fatalf("duration = %v", got)
+	}
+	if got := printedDuration([]byte("NA\n/out/live.mp3\n")); got != 0 {
+		t.Fatalf("unknown live duration = %v", got)
 	}
 }
 

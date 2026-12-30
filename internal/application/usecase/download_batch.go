@@ -230,12 +230,16 @@ func (b *DownloadBatch) download(ctx context.Context, job domain.Job) domain.Out
 // with a growing wait (1×, 2×, 3× Backoff...) until fn succeeds, the attempts
 // run out, or ctx is done.
 func (b *DownloadBatch) withRetry(ctx context.Context, job domain.Job, fn func(context.Context) error) (attempts int, err error) {
+	maxAttempts := b.policy.Attempts
 	for attempts = 1; ; attempts++ {
 		attemptCtx, cancel := context.WithTimeout(ctx, b.policy.Timeout)
 		err = fn(attemptCtx)
 		cancel()
 
-		if err == nil || canceled(ctx, err) || !retryable(err) || attempts >= b.policy.Attempts {
+		if errors.Is(err, domain.ErrInvalidMedia) {
+			maxAttempts = max(maxAttempts, 4) // initial download + three retries
+		}
+		if err == nil || canceled(ctx, err) || !retryable(err) || attempts >= maxAttempts {
 			return attempts, err
 		}
 		b.reporter.Retrying(job, attempts, err)
@@ -262,7 +266,7 @@ func canceled(ctx context.Context, err error) bool {
 // retryable reports whether err is worth another try: a temporary adapter
 // error or a timed-out attempt.
 func retryable(err error) bool {
-	return errors.Is(err, domain.ErrTransient) || errors.Is(err, context.DeadlineExceeded)
+	return errors.Is(err, domain.ErrTransient) || errors.Is(err, domain.ErrInvalidMedia) || errors.Is(err, context.DeadlineExceeded)
 }
 
 // sleep waits for d, or until ctx is done.

@@ -284,6 +284,7 @@ func TestRetryable(t *testing.T) {
 		want bool
 	}{
 		{fmt.Errorf("yt-dlp: %w", domain.ErrTransient), true},
+		{fmt.Errorf("decoder: %w", domain.ErrInvalidMedia), true},
 		{context.DeadlineExceeded, true},
 		{fmt.Errorf("%w: private", domain.ErrPermanent), false},
 		{context.Canceled, false},
@@ -293,6 +294,25 @@ func TestRetryable(t *testing.T) {
 		if got := retryable(tt.err); got != tt.want {
 			t.Errorf("retryable(%v) = %v, want %v", tt.err, got, tt.want)
 		}
+	}
+}
+
+func TestInvalidMediaGetsThreeRetries(t *testing.T) {
+	url := "https://a.test/broken"
+	bad := step{err: fmt.Errorf("%w: corrupt MP3", domain.ErrInvalidMedia)}
+	d := &scripted{steps: map[string][]step{url: {bad, bad, bad, saved("valid.mp3")}}}
+	r := &recorder{}
+	p := policy(1, 1)
+	p.Backoff = 0
+	s := run(t, NewDownloadBatch(d, nil, r, p), t.Context(), jobs(url))
+	if s.Saved != 1 || d.calls.Load() != 4 || r.retries.Load() != 3 {
+		t.Fatalf("summary=%+v, downloads=%d, retries=%d", s, d.calls.Load(), r.retries.Load())
+	}
+	d = &scripted{steps: map[string][]step{url: {bad, bad, bad, bad}}}
+	r = &recorder{}
+	s = run(t, NewDownloadBatch(d, nil, r, p), t.Context(), jobs(url))
+	if s.Failed != 1 || d.calls.Load() != 4 || r.retries.Load() != 3 {
+		t.Fatalf("exhausted summary=%+v, downloads=%d, retries=%d", s, d.calls.Load(), r.retries.Load())
 	}
 }
 

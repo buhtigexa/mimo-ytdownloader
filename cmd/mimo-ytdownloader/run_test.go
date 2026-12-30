@@ -4,6 +4,7 @@ package main
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -72,6 +73,103 @@ func TestRunDownloadsDirectURL(t *testing.T) {
 	}
 }
 
+func TestRunRecoversPartsOnlyAfterAllDownloadsStop(t *testing.T) {
+	dir := t.TempDir()
+	bin := writeFile(t, dir, "yt-dlp", `#!/bin/sh
+[ "$1" = --version ] && { echo fake-version; exit 0; }
+base=$(dirname "$0")
+for last; do :; done
+case "$last" in
+  *aaaaaaaaaaa*) printf 'audio' > "$base/out/live.mp4.part" ;;
+  *bbbbbbbbbbb*) sleep 0.1; touch "$base/all-done" ;;
+esac
+printf 'mp3' > "$base/out/saved.mp3"
+echo "$base/out/saved.mp3"
+`)
+	if err := os.Chmod(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ffmpeg := writeFile(t, dir, "ffmpeg", `#!/bin/sh
+[ "$1" = -version ] && exit 0
+base=$(dirname "$0")
+for last; do :; done
+[ "$last" = - ] && exit 0
+[ -f "$base/all-done" ] || exit 1
+printf 'mp3' > "$last"
+`)
+	if err := os.Chmod(ffmpeg, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ffprobe := writeFile(t, dir, "ffprobe", "#!/bin/sh\n[ \"$1\" = -version ] && exit 0\necho '{\"streams\":[{\"codec_type\":\"audio\",\"codec_name\":\"mp3\",\"sample_rate\":\"44100\",\"channels\":2}],\"format\":{\"format_name\":\"mp3\",\"duration\":\"1.0\"}}'\n")
+	if err := os.Chmod(ffprobe, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := writeFile(t, dir, "mimo-ytdownloader.yml", "output_dir: "+filepath.Join(dir, "out")+
+		"\nworkers: 2\naudio:\n  format: mp3\nytdlp:\n  path: "+bin+"\n  ffmpeg_location: "+ffmpeg+"\n")
+	urls := writeFile(t, dir, "urls.txt", "https://youtu.be/aaaaaaaaaaa\nhttps://youtu.be/bbbbbbbbbbb\n")
+	var out strings.Builder
+	if code := run([]string{"-c", cfg, urls}, nil, &out); code != 0 || !strings.Contains(out.String(), "recovered 1 MP3") {
+		t.Fatalf("exit %d:\n%s", code, out.String())
+	}
+	if _, err := os.Stat(filepath.Join(dir, "out", "live.mp3")); err != nil {
+		t.Fatalf("recovered MP3 missing: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "out", "live.mp4.part")); !os.IsNotExist(err) {
+		t.Fatalf("recovered part should be removed: %v", err)
+	}
+}
+
+func TestRunRedownloadsInvalidMP3ThreeTimes(t *testing.T) {
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not installed")
+	}
+	if _, err := exec.LookPath("ffprobe"); err != nil {
+		t.Skip("ffprobe not installed")
+	}
+	dir := t.TempDir()
+	outDir := filepath.Join(dir, "out")
+	if err := os.Mkdir(outDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fixture := filepath.Join(dir, "valid.mp3")
+	cmd := exec.Command(ffmpeg, "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=1", "-codec:a", "libmp3lame", fixture)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("make MP3 fixture: %v: %s", err, out)
+	}
+	bin := writeFile(t, dir, "yt-dlp", `#!/bin/sh
+[ "$1" = --version ] && { echo fake-version; exit 0; }
+base=$(dirname "$0")
+count=0
+[ -f "$base/count" ] && count=$(cat "$base/count")
+count=$((count + 1))
+printf '%s' "$count" > "$base/count"
+if [ "$count" -lt 4 ]; then
+  printf 'broken MP3' > "$base/out/song [aaaaaaaaaaa].mp3"
+else
+  cp "$base/valid.mp3" "$base/out/song [aaaaaaaaaaa].mp3"
+fi
+printf '1.0\n%s/out/song [aaaaaaaaaaa].mp3\n' "$base"
+`)
+	if err := os.Chmod(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := writeFile(t, dir, "mimo-ytdownloader.yml", "output_dir: "+outDir+
+		"\nworkers: 1\nattempts: 1\nretry_backoff_secs: 0\nexpand_playlists: false\nytdlp:\n  path: "+bin+"\n")
+	var out strings.Builder
+	if code := run([]string{"-c", cfg, "https://youtu.be/aaaaaaaaaaa"}, nil, &out); code != 0 || !strings.Contains(out.String(), "1 saved") {
+		t.Fatalf("exit %d:\n%s", code, out.String())
+	}
+	count, err := os.ReadFile(filepath.Join(dir, "count"))
+	if err != nil || string(count) != "4" {
+		t.Fatalf("download attempts = %q, %v", count, err)
+	}
+	archive, err := os.ReadFile(filepath.Join(outDir, ".mimo-ytdownloader-archive.txt"))
+	if err != nil || !strings.Contains(string(archive), "youtube aaaaaaaaaaa") {
+		t.Fatalf("archive = %q, %v", archive, err)
+	}
+}
+
 func TestRunVideoUsesSeparateArchive(t *testing.T) {
 	dir := t.TempDir()
 	outDir := filepath.Join(dir, "out")
@@ -89,6 +187,11 @@ func TestRunVideoUsesSeparateArchive(t *testing.T) {
 	if err := os.Chmod(ffmpeg, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	ffprobe := writeFile(t, dir, "ffprobe", "#!/bin/sh\n[ \"$1\" = -version ] && exit 0\necho '{\"streams\":[{\"codec_type\":\"audio\",\"codec_name\":\"mp3\",\"sample_rate\":\"44100\",\"channels\":2}],\"format\":{\"format_name\":\"mp3\",\"duration\":\"1.0\"}}'\n")
+	if err := os.Chmod(ffprobe, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, outDir, "Song [dQw4w9WgXcQ].mp3", "mp3")
 	cfg := writeFile(t, dir, "mimo-ytdownloader.yml", yamlConfig(dir, bin, "  ffmpeg_location: "+ffmpeg+"\n"))
 	url := "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
 	var videoOut strings.Builder

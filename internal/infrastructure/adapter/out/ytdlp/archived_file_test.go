@@ -4,6 +4,7 @@ package ytdlp
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 
@@ -11,19 +12,24 @@ import (
 )
 
 func TestArchivedMP3ReportsExistingFileAndTagsWithoutDownloading(t *testing.T) {
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not installed")
+	}
 	dir := t.TempDir()
 	archivePath := filepath.Join(dir, ".mimo-ytdownloader-archive.txt")
 	if err := os.WriteFile(archivePath, []byte("youtube wgVBhJlZnys\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, "Sleeping Satellite [wgVBhJlZnys].mp3")
-	if err := os.WriteFile(path, []byte("mp3"), 0o600); err != nil {
-		t.Fatal(err)
+	cmd := exec.Command(ffmpeg, "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=1",
+		"-metadata", "artist=Tasmin Archer", "-metadata", "title=Sleeping Satellite", "-codec:a", "libmp3lame", path)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("make archived MP3: %v: %s", err, out)
 	}
-	probe := script(t, "ffprobe", `echo '{"format":{"tags":{"artist":"Tasmin Archer","title":"Sleeping Satellite"}}}'`)
 	p := props("/nonexistent/yt-dlp", MP3)
 	p.OutputDir, p.ArchiveFile = dir, archivePath
-	p.FFmpegLocation = filepath.Join(filepath.Dir(probe), "ffmpeg")
+	p.FFmpegLocation = ffmpeg
 	d := mustNew(t, p)
 	got, err := d.Download(t.Context(), domain.Job{URL: "https://www.youtube.com/watch?v=wgVBhJlZnys"})
 	if err != nil || got.Kind != domain.AlreadyPresent || got.Path != path || got.Name != "Tasmin Archer - Sleeping Satellite" {

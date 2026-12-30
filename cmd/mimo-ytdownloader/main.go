@@ -99,6 +99,11 @@ func app(ctx context.Context, flags cli.Flags, stdin io.Reader, stderr io.Writer
 	if err := os.MkdirAll(cfg.OutputDir, 0o755); err != nil {
 		return domain.Summary{}, err
 	}
+	release, err := lockOutputDir(ctx, cfg.OutputDir)
+	if err != nil {
+		return domain.Summary{}, err
+	}
+	defer release()
 
 	// out adapters
 	props := cfg.YtDlpProperties()
@@ -171,6 +176,15 @@ func app(ctx context.Context, flags cli.Flags, stdin io.Reader, stderr io.Writer
 		sum, err = controller.HandleResolved(ctx, input, queryLabel)
 	} else {
 		sum, err = controller.Handle(ctx, input)
+	}
+	// Handle returns only after every download worker has stopped. Any .part
+	// file left by an interrupted stream is now safe to inspect and convert.
+	if ctx.Err() == nil {
+		recovered, recoverErr := downloader.RecoverParts(ctx)
+		if recovered > 0 {
+			fmt.Fprintf(stderr, "mimo-ytdownloader: recovered %d MP3(s) from .part files\n", recovered)
+		}
+		err = errors.Join(err, recoverErr)
 	}
 	sum.Failed += searchFailed
 	sum.Total += searchFailed

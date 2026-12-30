@@ -55,6 +55,9 @@ func TestNewFailsOnUnreadableArchive(t *testing.T) {
 func TestPreflight(t *testing.T) {
 	ytdlp := script(t, "yt-dlp", "echo 2026.11.01")
 	goodFFmpeg := script(t, "ffmpeg", "exit 0")
+	if err := os.WriteFile(filepath.Join(filepath.Dir(goodFFmpeg), "ffprobe"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	badFFmpeg := script(t, "ffmpeg", "exit 1")
 
 	tests := []struct {

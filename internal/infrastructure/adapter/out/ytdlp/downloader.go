@@ -31,6 +31,7 @@ type Downloader struct {
 	archive   *archive
 	outputDir string
 	format    AudioFormat
+	quality   string
 	video     bool
 	pathsOnce sync.Once
 	paths     map[string]string
@@ -44,7 +45,7 @@ func New(p Properties) (*Downloader, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read download archive: %w", err)
 	}
-	d := &Downloader{bin: p.Bin, args: BuildArgs(p), archive: a, outputDir: p.OutputDir, format: p.Format, video: p.Video}
+	d := &Downloader{bin: p.Bin, args: BuildArgs(p), archive: a, outputDir: p.OutputDir, format: p.Format, quality: p.Quality, video: p.Video}
 	d.ffprobe = "ffprobe"
 	if p.Video || p.Format.NeedsFFmpeg() {
 		d.ffmpeg = "ffmpeg"
@@ -85,6 +86,11 @@ func (d *Downloader) Preflight(ctx context.Context) (string, error) {
 			return "", fmt.Errorf("ffmpeg not usable for the selected download mode (install it or set ytdlp.ffmpeg_location): %w", err)
 		}
 	}
+	if !d.video && d.format == MP3 {
+		if err := exec.CommandContext(ctx, d.ffprobe, "-version").Run(); err != nil {
+			return "", fmt.Errorf("ffprobe not usable for MP3 validation (install it or set ytdlp.ffmpeg_location): %w", err)
+		}
+	}
 	return string(bytes.TrimSpace(out)), nil
 }
 
@@ -93,7 +99,22 @@ func (d *Downloader) Preflight(ctx context.Context) (string, error) {
 func (d *Downloader) Download(ctx context.Context, job domain.Job) (domain.Fetched, error) {
 	id, isYouTube := domain.YouTubeID(job.URL)
 	if isYouTube && d.archive.has(id) {
-		return d.archivedFile(ctx, id), nil // no yt-dlp process spawned
+		if d.video || d.format != MP3 {
+			return d.archivedFile(ctx, id), nil // no yt-dlp process spawned
+		}
+		path := d.archivedPath(id)
+		if path != "" {
+			if err := d.validateMP3(ctx, path, 0); err == nil {
+				return d.archivedFile(ctx, id), nil
+			} else if ctx.Err() != nil {
+				return domain.Fetched{}, ctx.Err()
+			}
+			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return domain.Fetched{}, fmt.Errorf("remove invalid archived MP3: %w", err)
+			}
+		}
+		// A missing or invalid archived MP3 is downloaded again. MP3 mode does
+		// not pass --download-archive to yt-dlp, so the stale entry cannot skip it.
 	}
 
 	stdout, err := run(ctx, d.bin, d.args, job.URL)
@@ -107,8 +128,25 @@ func (d *Downloader) Download(ctx context.Context, job domain.Job) (domain.Fetch
 		if err != nil {
 			return domain.Fetched{}, fmt.Errorf("resolve downloaded file path: %w", err)
 		}
+		if !d.video && d.format == MP3 {
+			if err := d.validateMP3(ctx, path, printedDuration(stdout)); err != nil {
+				if ctx.Err() != nil {
+					return domain.Fetched{}, ctx.Err()
+				}
+				if removeErr := os.Remove(path); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+					return domain.Fetched{}, fmt.Errorf("%w: %v; remove invalid file: %v", domain.ErrPermanent, err, removeErr)
+				}
+				return domain.Fetched{}, fmt.Errorf("%w: %v", domain.ErrInvalidMedia, err)
+			}
+		}
 		if isYouTube {
-			d.archive.add(id)
+			if !d.video && d.format == MP3 {
+				if err := d.archive.record(id); err != nil {
+					return domain.Fetched{}, fmt.Errorf("record validated download: %w", err)
+				}
+			} else {
+				d.archive.add(id)
+			}
 		}
 		return domain.Fetched{Kind: domain.Saved, Path: path, Name: readMP3Name(ctx, d.ffprobe, path)}, nil
 	}
@@ -160,12 +198,16 @@ func BuildArgs(p Properties) []string {
 	}
 	args = append(args, "--paths", p.OutputDir)
 	args = append(args, "--output", p.OutputTemplate)
+	if !p.Video && p.Format == MP3 {
+		args = append(args, "--print", "after_move:duration")
+	}
+	// Keep filepath last: the download adapter uses the final output line.
 	args = append(args, "--print", "after_move:filepath")
 	args = append(args, "--concurrent-fragments", strconv.Itoa(max(p.ConcurrentFragments, 1)))
 	// Retries inside yt-dlp are cheap (same process); the use case retries on top.
 	args = append(args, "--retries", "3", "--fragment-retries", "3")
 
-	if p.ArchiveFile != "" {
+	if p.ArchiveFile != "" && (p.Video || p.Format != MP3) {
 		args = append(args, "--download-archive", p.ArchiveFile)
 	}
 	if !p.Video && p.Format.NeedsFFmpeg() {
@@ -192,4 +234,16 @@ func lastLine(b []byte) string {
 		b = bytes.TrimSpace(b[i+1:])
 	}
 	return string(b)
+}
+
+func printedDuration(b []byte) float64 {
+	lines := bytes.Split(bytes.TrimSpace(b), []byte{'\n'})
+	if len(lines) < 2 {
+		return 0 // duration unavailable, as with many live streams
+	}
+	seconds, err := strconv.ParseFloat(string(bytes.TrimSpace(lines[len(lines)-2])), 64)
+	if err != nil || seconds <= 0 {
+		return 0
+	}
+	return seconds
 }
