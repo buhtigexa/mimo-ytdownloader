@@ -52,7 +52,7 @@ func TestDefaultsAndBeans(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := c.DownloadPolicy()
-	if p.Workers != 5 || p.Attempts != 3 || p.Timeout != 900*time.Second || p.Backoff != 5*time.Second {
+	if p.Workers != 5 || p.Attempts != 3 || p.Timeout != 900*time.Second || p.Backoff != 5*time.Second || p.DownloadTimeout != 0 {
 		t.Errorf("policy = %+v", p)
 	}
 	if !c.ExpandPlaylists {
@@ -62,7 +62,7 @@ func TestDefaultsAndBeans(t *testing.T) {
 		t.Error("expand_playlists: false ignored")
 	}
 	yp := c.YtDlpProperties()
-	if yp.Format != ytdlp.WAV || yp.ArchiveFile != "/m/.mimo-ytdownloader-archive.txt" || yp.Bin != "yt-dlp" {
+	if yp.Format != ytdlp.WAV || yp.ArchiveFile != "/m/.mimo-ytdownloader-archive.txt" || yp.Bin != "yt-dlp" || yp.IdleTimeout != 900*time.Second {
 		t.Errorf("props = %+v", yp)
 	}
 

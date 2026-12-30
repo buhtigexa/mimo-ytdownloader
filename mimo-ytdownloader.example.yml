@@ -4,7 +4,7 @@ output_dir: ./out               # where files land (created if missing)
 workers: 4                      # parallel downloads (1..5)
 attempts: 3                     # tries per URL for transient errors (429, 5xx, timeouts)
 retry_backoff_secs: 5           # wait N*backoff before retry N
-timeout_secs: 900               # deadline per attempt; yt-dlp and ffmpeg are killed when it passes
+timeout_secs: 900               # no-progress limit for downloads; fixed deadline for lookups
 expand_playlists: true          # youtube.com/playlist?list=... -> one parallel download per video
                                 # (a video inside a playlist, watch?v=X&list=Y, still downloads only X)
 

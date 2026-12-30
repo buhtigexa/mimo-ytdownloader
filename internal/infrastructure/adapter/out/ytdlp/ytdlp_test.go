@@ -55,6 +55,7 @@ func TestBuildArgs(t *testing.T) {
 			format: MP3,
 			want: [][]string{
 				{"--extract-audio", "--audio-format", "mp3", "--audio-quality", "0"},
+				{"--progress", "--newline", "--progress-delta", "5", "--progress-template", "download:heartbeat"},
 				{"--paths", "/out"},
 				{"--print", "after_move:duration"},
 				{"--limit-rate", "1M"},
@@ -235,6 +236,21 @@ func TestCancelKillsProcessGroup(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 	if syscall.Kill(pid, 0) == nil {
 		t.Errorf("grandchild %d still alive after cancel", pid)
+	}
+}
+
+func TestIdleTimeoutAllowsActiveTransferAndStopsStall(t *testing.T) {
+	active := script(t, "yt-dlp", `for i in 1 2 3 4 5 6; do echo heartbeat >&2; sleep 0.12; done; echo /out/song.mp3`)
+	start := time.Now()
+	stdout, err := runWithIdleTimeout(t.Context(), active, nil, "https://example.test/audio", 300*time.Millisecond)
+	if err != nil || lastLine(stdout) != "/out/song.mp3" || time.Since(start) < 600*time.Millisecond {
+		t.Fatalf("active transfer = %q, %v after %v", stdout, err, time.Since(start))
+	}
+	stalled := script(t, "yt-dlp", `sleep 30`)
+	start = time.Now()
+	_, err = runWithIdleTimeout(t.Context(), stalled, nil, "https://example.test/audio", 100*time.Millisecond)
+	if !errors.Is(err, domain.ErrTransient) || !strings.Contains(err.Error(), "no download progress") || time.Since(start) > 2*time.Second {
+		t.Fatalf("stalled transfer = %v after %v", err, time.Since(start))
 	}
 }
 

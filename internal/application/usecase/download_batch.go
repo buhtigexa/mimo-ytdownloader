@@ -185,7 +185,7 @@ func (b *DownloadBatch) collect(p *pipeline) domain.Summary {
 func (b *DownloadBatch) resolve(ctx context.Context, playlist domain.Job) ([]domain.Job, *domain.Outcome) {
 	start := time.Now()
 	var urls []string
-	attempts, err := b.withRetry(ctx, playlist, func(ctx context.Context) error {
+	attempts, err := b.withRetry(ctx, playlist, b.policy.Timeout, func(ctx context.Context) error {
 		var err error
 		urls, err = b.playlists.Resolve(ctx, playlist.URL)
 		return err
@@ -207,7 +207,7 @@ func (b *DownloadBatch) resolve(ctx context.Context, playlist domain.Job) ([]dom
 func (b *DownloadBatch) download(ctx context.Context, job domain.Job) domain.Outcome {
 	start := time.Now()
 	var f domain.Fetched
-	attempts, err := b.withRetry(ctx, job, func(ctx context.Context) error {
+	attempts, err := b.withRetry(ctx, job, b.policy.DownloadTimeout, func(ctx context.Context) error {
 		var err error
 		f, err = b.downloader.Download(ctx, job)
 		return err
@@ -226,13 +226,19 @@ func (b *DownloadBatch) download(ctx context.Context, job domain.Job) domain.Out
 	return o
 }
 
-// withRetry runs fn with a deadline per attempt. Retryable errors are retried
+// withRetry runs fn with an optional deadline per attempt. Retryable errors are retried
 // with a growing wait (1×, 2×, 3× Backoff...) until fn succeeds, the attempts
 // run out, or ctx is done.
-func (b *DownloadBatch) withRetry(ctx context.Context, job domain.Job, fn func(context.Context) error) (attempts int, err error) {
+func (b *DownloadBatch) withRetry(ctx context.Context, job domain.Job, timeout time.Duration, fn func(context.Context) error) (attempts int, err error) {
 	maxAttempts := b.policy.Attempts
 	for attempts = 1; ; attempts++ {
-		attemptCtx, cancel := context.WithTimeout(ctx, b.policy.Timeout)
+		var attemptCtx context.Context
+		var cancel context.CancelFunc
+		if timeout > 0 {
+			attemptCtx, cancel = context.WithTimeout(ctx, timeout)
+		} else {
+			attemptCtx, cancel = context.WithCancel(ctx)
+		}
 		err = fn(attemptCtx)
 		cancel()
 

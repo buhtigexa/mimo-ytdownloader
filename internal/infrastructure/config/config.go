@@ -150,10 +150,11 @@ func (c *Config) normalize() {
 // DownloadPolicy is the use case bean.
 func (c Config) DownloadPolicy() model.DownloadPolicy {
 	return model.DownloadPolicy{
-		Workers:  c.Workers,
-		Attempts: c.Attempts,
-		Backoff:  time.Duration(c.RetryBackoffSecs) * time.Second,
-		Timeout:  time.Duration(c.TimeoutSecs) * time.Second,
+		Workers:         c.Workers,
+		Attempts:        c.Attempts,
+		Backoff:         time.Duration(c.RetryBackoffSecs) * time.Second,
+		Timeout:         time.Duration(c.TimeoutSecs) * time.Second,
+		DownloadTimeout: 0,
 	}
 }
 
@@ -173,6 +174,7 @@ func (c Config) YtDlpProperties() ytdlp.Properties {
 		ConcurrentFragments: c.YtDlp.ConcurrentFragments,
 		CookiesFromBrowser:  c.YtDlp.CookiesFromBrowser,
 		ExtraArgs:           c.YtDlp.ExtraArgs,
+		IdleTimeout:         time.Duration(c.TimeoutSecs) * time.Second,
 	}
 }
 

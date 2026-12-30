@@ -24,17 +24,18 @@ const waitDelay = 3 * time.Second
 // the download archive, which are answered from memory. Safe for concurrent
 // use: bin, args and ffmpeg are read-only after New; archive has its own lock.
 type Downloader struct {
-	bin       string
-	args      []string // built once, shared read-only by every call
-	ffmpeg    string   // binary to preflight; "" when not transcoding
-	ffprobe   string   // reads the completed MP3's ID3 tags for CLI output
-	archive   *archive
-	outputDir string
-	format    AudioFormat
-	quality   string
-	video     bool
-	pathsOnce sync.Once
-	paths     map[string]string
+	bin         string
+	args        []string // built once, shared read-only by every call
+	ffmpeg      string   // binary to preflight; "" when not transcoding
+	ffprobe     string   // reads the completed MP3's ID3 tags for CLI output
+	archive     *archive
+	outputDir   string
+	format      AudioFormat
+	quality     string
+	video       bool
+	idleTimeout time.Duration
+	pathsOnce   sync.Once
+	paths       map[string]string
 }
 
 var _ portout.AudioDownloader = (*Downloader)(nil)
@@ -45,7 +46,7 @@ func New(p Properties) (*Downloader, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read download archive: %w", err)
 	}
-	d := &Downloader{bin: p.Bin, args: BuildArgs(p), archive: a, outputDir: p.OutputDir, format: p.Format, quality: p.Quality, video: p.Video}
+	d := &Downloader{bin: p.Bin, args: BuildArgs(p), archive: a, outputDir: p.OutputDir, format: p.Format, quality: p.Quality, video: p.Video, idleTimeout: p.IdleTimeout}
 	d.ffprobe = "ffprobe"
 	if p.Video || p.Format.NeedsFFmpeg() {
 		d.ffmpeg = "ffmpeg"
@@ -117,7 +118,7 @@ func (d *Downloader) Download(ctx context.Context, job domain.Job) (domain.Fetch
 		// not pass --download-archive to yt-dlp, so the stale entry cannot skip it.
 	}
 
-	stdout, err := run(ctx, d.bin, d.args, job.URL)
+	stdout, err := runWithIdleTimeout(ctx, d.bin, d.args, job.URL, d.idleTimeout)
 	if err != nil {
 		return domain.Fetched{}, err
 	}
@@ -160,6 +161,10 @@ func (d *Downloader) Download(ctx context.Context, job domain.Job) (domain.Fetch
 // process group is stopped (see proc_unix.go). It returns stdout, or an error
 // that is ctx.Err() or wraps domain.ErrTransient / domain.ErrPermanent.
 func run(ctx context.Context, bin string, args []string, url string) ([]byte, error) {
+	return runWithIdleTimeout(ctx, bin, args, url, 0)
+}
+
+func runWithIdleTimeout(ctx context.Context, bin string, args []string, url string, idleTimeout time.Duration) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -168,29 +173,94 @@ func run(ctx context.Context, bin string, args []string, url string) ([]byte, er
 	argv = append(argv, "--", url)
 
 	var stdout, stderr bytes.Buffer
+	activity := make(chan struct{}, 1)
 	cmd := exec.CommandContext(ctx, bin, argv...)
 	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	cmd.Stderr = &activityWriter{buffer: &stderr, activity: activity}
 	cmd.WaitDelay = waitDelay
 	killGroupOnCancel(cmd)
 
-	err := cmd.Run()
-	if cerr := ctx.Err(); cerr != nil {
-		return nil, cerr // canceled or attempt deadline exceeded
-	}
-	if err != nil {
-		if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
-			return nil, classify(stderr.Bytes(), exitErr.ExitCode())
-		}
+	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("%w: run yt-dlp: %v", domain.ErrPermanent, err)
 	}
-	return stdout.Bytes(), nil
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	finish := func(err error) ([]byte, error) {
+		if cerr := ctx.Err(); cerr != nil {
+			return nil, cerr
+		}
+		if err != nil {
+			if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
+				return nil, classify(stderr.Bytes(), exitErr.ExitCode())
+			}
+			return nil, fmt.Errorf("%w: run yt-dlp: %v", domain.ErrPermanent, err)
+		}
+		return stdout.Bytes(), nil
+	}
+	var timer *time.Timer
+	var idle <-chan time.Time
+	if idleTimeout > 0 {
+		timer = time.NewTimer(idleTimeout)
+		defer timer.Stop()
+		idle = timer.C
+	}
+	for {
+		select {
+		case err := <-done:
+			return finish(err)
+		case <-activity:
+			if timer != nil {
+				if !timer.Stop() {
+					select {
+					case <-timer.C:
+					default:
+					}
+				}
+				timer.Reset(idleTimeout)
+			}
+		case <-idle:
+			select {
+			case err := <-done:
+				return finish(err)
+			default:
+			}
+			if cmd.Cancel != nil {
+				cmd.Cancel()
+			} else {
+				cmd.Process.Kill()
+			}
+			<-done
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			return nil, fmt.Errorf("%w: no download progress for %s", domain.ErrTransient, idleTimeout)
+		case <-ctx.Done():
+			<-done
+			return nil, ctx.Err()
+		}
+	}
+}
+
+type activityWriter struct {
+	buffer   *bytes.Buffer
+	activity chan<- struct{}
+}
+
+func (w *activityWriter) Write(p []byte) (int, error) {
+	n, err := w.buffer.Write(p)
+	if n > 0 {
+		select {
+		case w.activity <- struct{}{}:
+		default:
+		}
+	}
+	return n, err
 }
 
 // BuildArgs turns Properties into yt-dlp argv (without the URL).
 func BuildArgs(p Properties) []string {
 	args := make([]string, 0, 40)
-	args = append(args, "--no-playlist", "--no-progress", "--ignore-config")
+	args = append(args, "--no-playlist", "--progress", "--newline", "--progress-delta", "5", "--progress-template", "download:heartbeat", "--ignore-config")
 	if p.Video {
 		args = append(args, "--format", "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b", "--merge-output-format", "mp4")
 	} else {

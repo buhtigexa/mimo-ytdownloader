@@ -122,7 +122,7 @@ func jobs(urls ...string) []domain.Job {
 }
 
 func policy(workers, attempts int) model.DownloadPolicy {
-	return model.DownloadPolicy{Workers: workers, Attempts: attempts, Backoff: 5 * time.Second, Timeout: 15 * time.Minute}
+	return model.DownloadPolicy{Workers: workers, Attempts: attempts, Backoff: 5 * time.Second, Timeout: 15 * time.Minute, DownloadTimeout: 15 * time.Minute}
 }
 
 func TestExecute(t *testing.T) {

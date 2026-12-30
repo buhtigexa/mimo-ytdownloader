@@ -5,7 +5,7 @@ output_dir: /data/out           # downloads land here (the archive file too)
 workers: 4                      # parallel downloads (1..5)
 attempts: 3
 retry_backoff_secs: 5
-timeout_secs: 900
+timeout_secs: 900               # retry downloads after 15 minutes without progress
 expand_playlists: true
 
 audio:

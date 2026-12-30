@@ -5,6 +5,7 @@ package ytdlp
 import (
 	"fmt"
 	"strings"
+	"time"
 )
 
 // AudioFormat is what ends up on disk.
@@ -56,4 +57,5 @@ type Properties struct {
 	ConcurrentFragments int
 	CookiesFromBrowser  string
 	ExtraArgs           []string
+	IdleTimeout         time.Duration // no progress for this long stops the attempt
 }
