@@ -50,6 +50,34 @@ func TestValidateMP3ChecksWholeFileAndDuration(t *testing.T) {
 	}
 }
 
+func TestValidateMP3RejectsTruncatedFileWithStaleDurationHeader(t *testing.T) {
+	dir := t.TempDir()
+	_, ffmpeg, ffprobe := mp3Fixture(t, dir)
+	complete := filepath.Join(dir, "complete.mp3")
+	cmd := exec.Command(ffmpeg, "-hide_banner", "-loglevel", "error", "-f", "lavfi",
+		"-i", "sine=frequency=440:duration=8", "-codec:a", "libmp3lame", "-q:a", "0", complete)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("make MP3 fixture: %v: %s", err, out)
+	}
+	data, err := os.ReadFile(complete)
+	if err != nil {
+		t.Fatal(err)
+	}
+	truncated := filepath.Join(dir, "truncated.mp3")
+	if err := os.WriteFile(truncated, data[:len(data)/3], 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// The Xing header still says eight seconds, while only about two seconds
+	// can be decoded. A successful probe and decode exit code are insufficient.
+	d := &Downloader{ffmpeg: ffmpeg, ffprobe: ffprobe}
+	if err := d.validateMP3(t.Context(), complete, 8); err != nil {
+		t.Fatalf("complete MP3: %v", err)
+	}
+	if err := d.validateMP3(t.Context(), truncated, 0); err == nil || !strings.Contains(err.Error(), "truncated audio") {
+		t.Fatalf("truncated MP3 with stale header: %v", err)
+	}
+}
+
 func TestInvalidDownloadIsRemovedAndNotArchived(t *testing.T) {
 	dir := t.TempDir()
 	_, ffmpeg, _ := mp3Fixture(t, dir)

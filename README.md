@@ -11,7 +11,7 @@ docker compose build mimo-ytdownloader
 docker compose run --rm mimo-ytdownloader
 ```
 
-Put one URL per line in `~/Music/urls.txt`. MP3 files go to `~/Music/out/`. Each MP3 is probed and fully decoded before it is marked complete; invalid files get three new download attempts. After downloads stop, recoverable `.part` audio is converted and removed only when its MP3 passes validation.
+Put one URL per line in `~/Music/urls.txt`. MP3 files go to `~/Music/out/`. Each MP3 is probed and fully decoded before it is marked complete. The decoded length is checked against the MP3 header, so truncated files with a stale duration are rejected. Invalid files get three new download attempts. After downloads stop, recoverable `.part` audio is converted and removed only when its MP3 passes validation. Playback on every MP3 device cannot be guaranteed.
 
 Active downloads can run longer than 15 minutes; a stalled download is retried after 15 minutes without progress. A live stream continues until it ends or you stop it.
 

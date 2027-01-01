@@ -93,7 +93,7 @@ echo "$base/out/saved.mp3"
 [ "$1" = -version ] && exit 0
 base=$(dirname "$0")
 for last; do :; done
-[ "$last" = - ] && exit 0
+[ "$last" = - ] && { printf 'out_time=00:00:01.000000\nprogress=end\n'; exit 0; }
 [ -f "$base/all-done" ] || exit 1
 printf 'mp3' > "$last"
 `)
@@ -183,7 +183,7 @@ func TestRunVideoUsesSeparateArchive(t *testing.T) {
 	if err := os.Chmod(bin, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	ffmpeg := writeFile(t, dir, "ffmpeg", "#!/bin/sh\nexit 0\n")
+	ffmpeg := writeFile(t, dir, "ffmpeg", "#!/bin/sh\nprintf 'out_time=00:00:01.000000\\nprogress=end\\n'\n")
 	if err := os.Chmod(ffmpeg, 0o755); err != nil {
 		t.Fatal(err)
 	}

@@ -11,9 +11,9 @@ import (
 	"strings"
 )
 
-// validateMP3 checks the container, audio stream and reported duration, then
-// decodes every frame. A successful probe alone would miss damage near the
-// end of a file.
+// validateMP3 checks the container and audio stream, then decodes the whole
+// file. Some truncated MP3s retain their original duration in the Xing header
+// and decode without an error, so the decoded duration is checked as well.
 func (d *Downloader) validateMP3(ctx context.Context, path string, expectedSeconds float64) error {
 	info, err := os.Stat(path)
 	if err != nil {
@@ -64,7 +64,8 @@ func (d *Downloader) validateMP3(ctx context.Context, path string, expectedSecon
 		return fmt.Errorf("no playable MP3 audio stream")
 	}
 	cmd := exec.CommandContext(ctx, d.ffmpeg, "-hide_banner", "-v", "error", "-xerror",
-		"-err_detect", "explode", "-nostdin", "-i", path, "-map", "0:a:0", "-f", "null", "-")
+		"-err_detect", "explode", "-nostdin", "-i", path, "-map", "0:a:0",
+		"-progress", "pipe:1", "-f", "null", "-")
 	cmd.WaitDelay = waitDelay
 	killGroupOnCancel(cmd)
 	out, err = cmd.CombinedOutput()
@@ -74,5 +75,43 @@ func (d *Downloader) validateMP3(ctx context.Context, path string, expectedSecon
 	if err != nil {
 		return fmt.Errorf("full decode: %w: %s", err, strings.TrimSpace(string(out)))
 	}
+	decoded, err := decodedSeconds(out)
+	if err != nil {
+		return fmt.Errorf("full decode: %w", err)
+	}
+	if decoded+math.Max(0.25, duration*0.02) < duration {
+		return fmt.Errorf("truncated audio: decoded %.1fs of %.1fs reported", decoded, duration)
+	}
 	return nil
+}
+
+// decodedSeconds reads the last completed FFmpeg progress report. FFmpeg can
+// exit successfully after reaching EOF early, even when the MP3 header still
+// advertises the original duration.
+func decodedSeconds(output []byte) (float64, error) {
+	var seconds float64
+	var complete bool
+	for _, raw := range strings.Split(string(output), "\n") {
+		line := strings.TrimSpace(raw)
+		if value, ok := strings.CutPrefix(line, "out_time="); ok {
+			parts := strings.Split(value, ":")
+			if len(parts) != 3 {
+				return 0, fmt.Errorf("invalid FFmpeg out_time %q", value)
+			}
+			hours, hErr := strconv.Atoi(parts[0])
+			minutes, mErr := strconv.Atoi(parts[1])
+			fraction, sErr := strconv.ParseFloat(parts[2], 64)
+			if hErr != nil || mErr != nil || sErr != nil || hours < 0 || minutes < 0 || minutes >= 60 || fraction < 0 || fraction >= 60 || math.IsNaN(fraction) || math.IsInf(fraction, 0) {
+				return 0, fmt.Errorf("invalid FFmpeg out_time %q", value)
+			}
+			seconds = float64(hours*3600+minutes*60) + fraction
+		}
+		if line == "progress=end" {
+			complete = true
+		}
+	}
+	if !complete || seconds <= 0 {
+		return 0, fmt.Errorf("FFmpeg did not report a completed audio duration")
+	}
+	return seconds, nil
 }
